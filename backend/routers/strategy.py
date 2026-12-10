@@ -91,6 +91,8 @@ async def get_live_snapshot(
     timeframe: str = Query("M15", description="Timeframe: M1 M5 M15 M30 H1 H4 D1"),
     since: int | None = Query(None, ge=0, description="Return only candles/indicators with time >= since (incremental update)"),
     full: bool = Query(False, description="Force full historical response even if previously requested"),
+    mai_orderflow_source: str = Query("candle", description="MaiOrderFlow delta source: 'off', 'candle' (OHLCV EST), or 'coinglass' (Real perp)"),
+    of_limit: int = Query(50, ge=10, le=500, description="Order flow lookback limit when mai_orderflow_source=coinglass"),
 ):
     """
     Returns Live Snapshot (current price, anchor trend, pressure bias, confluence gauge)
@@ -106,11 +108,23 @@ async def get_live_snapshot(
     from strategy.pressure_engine import calculate_pressure
     from strategy.indicators import compute_all_indicators
     from strategy.bbma_engine import calculate_bbma, evaluate_bbma_bar
+    from strategy.mai_orderflow_engine import compute_mai_orderflow_features
 
     anchor_series = calculate_anchor(df)
     pressure_series = calculate_pressure(df)
     bbma_df = calculate_bbma(df)
     extra_indicators = compute_all_indicators(df, slice_len=300)
+
+    from strategy.order_flow import fetch_order_flow
+    # Always fetch CoinGlass order flow so Buyers%/Sellers% zones work independently even when ACCEL is Off
+    of_candles = fetch_order_flow(timeframe.upper(), of_limit)
+
+    mai_orderflow_data = compute_mai_orderflow_features(
+        df,
+        slice_len=300,
+        source=mai_orderflow_source,
+        orderflow_candles=of_candles,
+    )
 
     # Build live snapshot
     df_idx = pd.to_datetime(df.index, utc=True)
@@ -231,6 +245,7 @@ async def get_live_snapshot(
             "anchor_data":         inc_anchor,
             "pressure_data":       inc_pressure,
             "indicators":          inc_indicators,
+            "mai_orderflow":       mai_orderflow_data,
             "bars_analyzed":       len(df),
         }
 
@@ -242,6 +257,7 @@ async def get_live_snapshot(
         "anchor_data":         anchor_data,
         "pressure_data":       pressure_data,
         "indicators":          extra_indicators,
+        "mai_orderflow":       mai_orderflow_data,
         "bars_analyzed":       len(df),
     }
 

@@ -10,6 +10,8 @@ import {
 import { AbsorptionBubblesPrimitive } from './AbsorptionBubblesPrimitive';
 import { BarDeltaPrimitive } from './BarDeltaPrimitive';
 import { VolumeProfilePrimitive } from './VolumeProfilePrimitive';
+import { MaiOrderFlowAccelPrimitive } from './MaiOrderFlowAccelPrimitive';
+import { MaiOrderFlowZonesPrimitive } from './MaiOrderFlowZonesPrimitive';
 
 // Helper to sort and deduplicate series data by timestamp
 const sanitizeData = (arr) => {
@@ -24,7 +26,10 @@ export default function TradingViewChart({
   anchorData = [],
   pressureData = [],
   indicators = {},
-  orderFlow = null,     // { delta_series, imbalance_zones, live }
+  maiOrderFlow = null,       // { source, accel_signals, pressure_zones }
+  maiOrderFlowSource = 'candle',
+  onMaiOrderFlowSourceChange = null,
+  orderFlow = null,     // { delta_series, live }
   symbol = 'XAUUSD',
   timeframe = 'M15',
   height = 560,
@@ -54,6 +59,8 @@ export default function TradingViewChart({
   const absBubblesPrimitiveRef = useRef(null); // Canvas primitive for footprint bubbles
   const barDeltaPrimitiveRef = useRef(null); // Canvas primitive for bar delta numbers
   const volumeProfilePrimitiveRef = useRef(null); // Canvas primitive for volume profile
+  const maiOrderFlowAccelPrimitiveRef = useRef(null); // Canvas primitive for Bull/Bear Accel badges
+  const maiOrderFlowZonesPrimitiveRef = useRef(null); // Canvas primitive for Buyers%/Sellers% zones
 
   // Track hovered candle from crosshair for dynamic delta inspection
   const [hoverInfo, setHoverInfo] = useState(null);
@@ -72,6 +79,8 @@ export default function TradingViewChart({
   const [showBarDelta, setShowBarDelta] = useState(false);
   const [bubbleFilter, setBubbleFilter] = useState('ALL'); // 'ALL' | 'BUYER' | 'SELLER'
   const [showVolumeProfile, setShowVolumeProfile] = useState(false);
+  const [showMaiOrderFlowAccel, setShowMaiOrderFlowAccel] = useState(true);
+  const [showMaiOrderFlowZones, setShowMaiOrderFlowZones] = useState(true);
 
   // Fast map of candle time -> delta metrics
   const deltaMap = React.useMemo(() => {
@@ -751,11 +760,62 @@ export default function TradingViewChart({
       }
     }
 
+    // MaiOrderFlow Supply/Demand Zones (Buyers % / Sellers % from CoinGlass only — independent of ACCEL)
+    if (showMaiOrderFlowZones && maiOrderFlow?.pressure_zones?.length > 0) {
+      if (!maiOrderFlowZonesPrimitiveRef.current) {
+        try {
+          const prim = new MaiOrderFlowZonesPrimitive();
+          candleSeries.attachPrimitive(prim);
+          maiOrderFlowZonesPrimitiveRef.current = prim;
+        } catch (err) {
+          console.warn('MaiOrderFlowZonesPrimitive attach error:', err);
+        }
+      }
+      if (maiOrderFlowZonesPrimitiveRef.current) {
+        maiOrderFlowZonesPrimitiveRef.current.setZones(maiOrderFlow.pressure_zones);
+      }
+    } else if (maiOrderFlowZonesPrimitiveRef.current) {
+      try { maiOrderFlowZonesPrimitiveRef.current.setZones([]); } catch (_) {}
+      try { maiOrderFlowZonesPrimitiveRef.current.detached && maiOrderFlowZonesPrimitiveRef.current.detached(); } catch (_) {}
+      try {
+        if (typeof candleSeries.detachPrimitive === 'function') {
+          candleSeries.detachPrimitive(maiOrderFlowZonesPrimitiveRef.current);
+        }
+      } catch (_) {}
+      maiOrderFlowZonesPrimitiveRef.current = null;
+    }
+
+    // MaiOrderFlow Bull / Bear Accel Badges
+    if (maiOrderFlowSource !== 'off' && showMaiOrderFlowAccel && maiOrderFlow?.accel_signals?.length > 0) {
+      if (!maiOrderFlowAccelPrimitiveRef.current) {
+        try {
+          const prim = new MaiOrderFlowAccelPrimitive();
+          candleSeries.attachPrimitive(prim);
+          maiOrderFlowAccelPrimitiveRef.current = prim;
+        } catch (err) {
+          console.warn('MaiOrderFlowAccelPrimitive attach error:', err);
+        }
+      }
+      if (maiOrderFlowAccelPrimitiveRef.current) {
+        maiOrderFlowAccelPrimitiveRef.current.setSignals(maiOrderFlow.accel_signals);
+      }
+    } else if (maiOrderFlowAccelPrimitiveRef.current) {
+      try { maiOrderFlowAccelPrimitiveRef.current.setSignals([]); } catch (_) {}
+      try { maiOrderFlowAccelPrimitiveRef.current.detached && maiOrderFlowAccelPrimitiveRef.current.detached(); } catch (_) {}
+      try {
+        if (typeof candleSeries.detachPrimitive === 'function') {
+          candleSeries.detachPrimitive(maiOrderFlowAccelPrimitiveRef.current);
+        }
+      } catch (_) {}
+      maiOrderFlowAccelPrimitiveRef.current = null;
+    }
+
   }, [
     candles, 
     anchorData, 
     pressureData, 
     indicators, 
+    maiOrderFlow,
     orderFlow, 
     showAnchor, 
     showBollinger, 
@@ -763,6 +823,9 @@ export default function TradingViewChart({
     showAbsBubbles,
     showBarDelta,
     showVolumeProfile,
+    showMaiOrderFlowAccel,
+    showMaiOrderFlowZones,
+    maiOrderFlowSource,
     deltaMap,
     bubbleFilter,
     subPane,
@@ -1053,6 +1116,89 @@ export default function TradingViewChart({
               📊 Volume Profile
             </button>
           )}
+
+          {/* Mutually Exclusive ACCEL Source Switcher: Off / Candle (EST) / CoinGlass (Real) */}
+          {onMaiOrderFlowSourceChange && (
+            <div style={{ display: 'flex', alignItems: 'center', background: 'rgba(0,0,0,0.35)', borderRadius: '6px', padding: '2px', border: '1px solid rgba(255,255,255,0.08)' }}>
+              <span style={{ fontSize: '0.66rem', color: 'var(--text-muted)', padding: '0 5px', fontWeight: 700 }}>ACCEL:</span>
+              {[
+                { id: 'off', label: 'Off', title: 'Turn off Bull/Bear Accel signals' },
+                { id: 'candle', label: '🕯️ Candle', title: 'Calculate Bull/Bear Accel from OHLCV candlesticks' },
+                { id: 'coinglass', label: '⚡ CoinGlass', title: 'Calculate Bull/Bear Accel from CoinGlass order flow' }
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  onClick={() => onMaiOrderFlowSourceChange(opt.id)}
+                  title={opt.title}
+                  style={{
+                    padding: '3px 8px',
+                    borderRadius: '4px',
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    border: 'none',
+                    background: maiOrderFlowSource === opt.id
+                      ? (opt.id === 'coinglass'
+                        ? 'rgba(249, 115, 22, 0.35)'
+                        : opt.id === 'candle'
+                          ? 'rgba(56, 189, 248, 0.3)'
+                          : 'rgba(148, 163, 184, 0.3)')
+                      : 'transparent',
+                    color: maiOrderFlowSource === opt.id
+                      ? (opt.id === 'coinglass' ? '#FDBA74' : opt.id === 'candle' ? '#7DD3FC' : '#F1F5F9')
+                      : 'var(--text-dim)',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Individual Toggle: Bull/Bear Accel (only when ACCEL source is not Off) */}
+          {maiOrderFlowSource !== 'off' && (
+            <button
+              onClick={() => setShowMaiOrderFlowAccel(!showMaiOrderFlowAccel)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '4px 10px',
+                borderRadius: '6px',
+                fontSize: '0.72rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                border: showMaiOrderFlowAccel ? '1px solid #F43F5E' : '1px solid rgba(255,255,255,0.1)',
+                background: showMaiOrderFlowAccel ? 'rgba(244, 63, 94, 0.15)' : 'transparent',
+                color: showMaiOrderFlowAccel ? '#FDA4AF' : 'var(--text-dim)',
+                transition: 'all 0.15s ease'
+              }}
+            >
+              ↘ Bull/Bear Accel ({maiOrderFlow?.accel_signals?.length || 0})
+            </button>
+          )}
+
+          {/* Independent Toggle: Buyers/Sellers % Zones (CoinGlass only, works even when ACCEL is Off) */}
+          <button
+            onClick={() => setShowMaiOrderFlowZones(!showMaiOrderFlowZones)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '4px 10px',
+              borderRadius: '6px',
+              fontSize: '0.72rem',
+              fontWeight: 600,
+              cursor: 'pointer',
+              border: showMaiOrderFlowZones ? '1px solid #10B981' : '1px solid rgba(255,255,255,0.1)',
+              background: showMaiOrderFlowZones ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
+              color: showMaiOrderFlowZones ? '#34D399' : 'var(--text-dim)',
+              transition: 'all 0.15s ease'
+            }}
+          >
+            📊 Buyers/Sellers % ({maiOrderFlow?.pressure_zones?.length || 0})
+          </button>
 
         </div>
       </div>

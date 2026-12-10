@@ -106,6 +106,24 @@ export default function SignalDashboard({ token }) {
     fetchOrderFlow(selectedTf, val, false);
   };
 
+  // Mutually exclusive MaiOrderFlow data source: 'off' | 'candle' (OHLCV EST) | 'coinglass' (Real)
+  const [maiOrderFlowSource, setMaiOrderFlowSource] = useState(() => {
+    try {
+      const saved = localStorage.getItem('mai_orderflow_source');
+      if (saved === 'coinglass' || saved === 'candle' || saved === 'off') return saved;
+    } catch (_) {}
+    return 'candle';
+  });
+
+  const handleMaiOrderFlowSourceChange = (nextSource) => {
+    if (nextSource === maiOrderFlowSource) return;
+    setMaiOrderFlowSource(nextSource);
+    try {
+      localStorage.setItem('mai_orderflow_source', nextSource);
+    } catch (_) {}
+    fetchSnapshot(selectedSymbol, selectedTf, false, nextSource);
+  };
+
   // In-flight request guards to avoid network contention on 1s intervals
   const isFetchingCandlesRef = useRef(false);
   const isFetchingOrderFlowRef = useRef(false);
@@ -171,13 +189,14 @@ export default function SignalDashboard({ token }) {
     }
   };
 
-  // Fetch Live Snapshot (anchor, pressure, bbma, confluence) for the Live Snapshot card
-  const fetchSnapshot = async (symbol = selectedSymbol, tf = selectedTf, isPoll = false) => {
+  // Fetch Live Snapshot (anchor, pressure, bbma, confluence, mai_orderflow) for the Live Snapshot card
+  const fetchSnapshot = async (symbol = selectedSymbol, tf = selectedTf, isPoll = false, srcOverride = null) => {
     if (isFetchingSnapshotRef.current) return;
     isFetchingSnapshotRef.current = true;
     try {
+      const src = srcOverride || maiOrderFlowSource;
       const sinceParam = isPoll && lastCandleTimeRef.current ? `&since=${lastCandleTimeRef.current}` : '&full=true';
-      const res = await fetch(`${API_BASE}/strategy/snapshot?symbol=${symbol}&timeframe=${tf}${sinceParam}`);
+      const res = await fetch(`${API_BASE}/strategy/snapshot?symbol=${symbol}&timeframe=${tf}&mai_orderflow_source=${src}&of_limit=${orderFlowLimit}${sinceParam}`);
       if (res.ok) {
         const data = await res.json();
         if (data.incremental) {
@@ -190,6 +209,7 @@ export default function SignalDashboard({ token }) {
               anchor_data: mergeSeriesByTime(prev.anchor_data, data.anchor_data, 300),
               pressure_data: mergeSeriesByTime(prev.pressure_data, data.pressure_data, 300),
               indicators: mergeIndicators(prev.indicators, data.indicators, 300),
+              mai_orderflow: data.mai_orderflow || prev.mai_orderflow,
             };
           });
         } else {
@@ -223,7 +243,7 @@ export default function SignalDashboard({ token }) {
     }, refreshInterval);
 
     return () => clearInterval(timer);
-  }, [selectedSymbol, selectedTf, refreshInterval, orderFlowLimit]);
+  }, [selectedSymbol, selectedTf, refreshInterval, orderFlowLimit, maiOrderFlowSource]);
 
   const live = snapshotData?.live;
   const signals = [];
@@ -577,6 +597,9 @@ export default function SignalDashboard({ token }) {
               anchorData={snapshotData?.anchor_data || []}
               pressureData={snapshotData?.pressure_data || []}
               indicators={snapshotData?.indicators || {}}
+              maiOrderFlow={snapshotData?.mai_orderflow || null}
+              maiOrderFlowSource={maiOrderFlowSource}
+              onMaiOrderFlowSourceChange={handleMaiOrderFlowSourceChange}
               orderFlow={orderFlow}
               symbol={selectedSymbol}
               timeframe={selectedTf}
