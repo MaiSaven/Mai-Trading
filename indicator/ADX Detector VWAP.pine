@@ -1,0 +1,156 @@
+//@version=6
+indicator("ADX > 25 Duration Boxes", overlay=true, max_boxes_count=500, max_labels_count=500)
+
+// Draws one box around each continuous period where ADX is above the threshold.
+// The duration label sits above the box and updates while the period is active.
+adxLength = input.int(14, "ADX Length", minval=1)
+adxSmoothing = input.int(14, "ADX Smoothing", minval=1)
+threshold = input.float(25.0, "ADX Threshold", minval=0.0, step=0.5)
+minimumZoneMinutes = input.int(15, "Minimum zone duration (minutes)", minval=0)
+timeZoneChoice = input.string("Exchange", "Label time zone (match chart setting)", options=["Exchange", "UTC", "America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "Europe/London", "Europe/Berlin", "Asia/Jakarta", "Asia/Bangkok", "Asia/Singapore", "Asia/Hong_Kong", "Asia/Tokyo", "Australia/Sydney"])
+boxColor = input.color(color.teal, "Box color")
+fillTransparency = input.int(88, "Box fill transparency", minval=0, maxval=100)
+showDuration = input.bool(true, "Show duration above box")
+
+[plusDI, minusDI, adx] = ta.dmi(adxLength, adxSmoothing)
+isAbove = adx > threshold
+started = isAbove and not isAbove[1]
+ended = not isAbove and isAbove[1]
+
+formatClock(timestamp) =>
+    displayTimeZone = timeZoneChoice == "Exchange" ? syminfo.timezone : timeZoneChoice
+    str.format_time(timestamp, "HH:mm", displayTimeZone)
+
+formatDuration(milliseconds) =>
+    totalMinutes = int(math.floor(milliseconds / 60000.0))
+    hours = int(math.floor(totalMinutes / 60.0))
+    minutes = totalMinutes % 60
+    hours > 0 ? str.tostring(hours) + "h " + str.tostring(minutes) + "mn" : str.tostring(minutes) + "mn"
+
+var int startTime = na
+var float rangeHigh = na
+var float rangeLow = na
+var box activeBox = na
+var label durationLabel = na
+
+if started
+    startTime := time
+    rangeHigh := high
+    rangeLow := low
+    activeBox := box.new(left=time, top=rangeHigh, right=time_close, bottom=rangeLow, xloc=xloc.bar_time, border_color=boxColor, border_width=1, bgcolor=color.new(boxColor, fillTransparency))
+    if showDuration
+        initialDuration = time_close - startTime
+        durationLabel := label.new(x=time_close, y=rangeHigh, text=formatClock(startTime) + " | " + formatDuration(initialDuration) + " | " + formatClock(time_close), xloc=xloc.bar_time, style=label.style_label_down, color=boxColor, textcolor=color.white, size=size.small)
+
+if isAbove and not na(activeBox)
+    rangeHigh := math.max(rangeHigh, high)
+    rangeLow := math.min(rangeLow, low)
+    box.set_right(activeBox, time_close)
+    box.set_top(activeBox, rangeHigh)
+    box.set_bottom(activeBox, rangeLow)
+    if showDuration and not na(durationLabel)
+        label.set_xy(durationLabel, int(math.round((startTime + time_close) / 2.0)), rangeHigh)
+        label.set_text(durationLabel, formatClock(startTime) + " | " + formatDuration(time_close - startTime) + " | " + formatClock(time_close))
+
+if ended and not na(activeBox)
+    endTime = time
+    durationMinutes = (endTime - startTime) / 60000.0
+    box.set_right(activeBox, endTime)
+    if showDuration and not na(durationLabel)
+        label.set_xy(durationLabel, int(math.round((startTime + endTime) / 2.0)), rangeHigh)
+        label.set_text(durationLabel, formatClock(startTime) + " | " + formatDuration(endTime - startTime) + " | " + formatClock(endTime))
+    if durationMinutes < minimumZoneMinutes
+        box.delete(activeBox)
+        if not na(durationLabel)
+            label.delete(durationLabel)
+    activeBox := na
+    durationLabel := na
+    startTime := na
+    rangeHigh := na
+    rangeLow := na
+
+alertcondition(started, "ADX crossed above threshold", "ADX crossed above the selected threshold; a duration box started")
+alertcondition(ended, "ADX crossed below threshold", "ADX crossed below the selected threshold; the duration box ended")
+
+// VWAP
+
+hideonDWM = input(false, title="Hide VWAP on 1D or Above", group="VWAP Settings", display = display.none)
+var anchor = input.string(defval = "Session", title="Anchor Period",
+ options=["Session", "Week", "Month", "Quarter", "Year", "Decade", "Century", "Earnings", "Dividends", "Splits"], group="VWAP Settings")
+src = input(title = "Source", defval = hlc3, group="VWAP Settings", display = display.none)
+offset = input.int(0, title="Offset", group="VWAP Settings", display = display.none)
+
+BANDS_GROUP = "Bands Settings"
+CALC_MODE_TOOLTIP = "Determines the units used to calculate the distance of the bands. When 'Percentage' is selected, a multiplier of 1 means 1%."
+calcModeInput = input.string("Standard Deviation", "Bands Calculation Mode", options = ["Standard Deviation", "Percentage"], group = BANDS_GROUP, tooltip = CALC_MODE_TOOLTIP, display = display.none)
+showBand_1 = input(true, title = "Bands Multiplier #1", group = BANDS_GROUP, inline = "band_1", display = display.none)
+bandMult_1 = input.float(1.0, title = "", group = BANDS_GROUP, inline = "band_1", step = 0.5, minval=0, display = display.none, active = showBand_1)
+showBand_2 = input(false, title = "Bands Multiplier #2", group = BANDS_GROUP, inline = "band_2", display = display.none)
+bandMult_2 = input.float(2.0, title = "", group = BANDS_GROUP, inline = "band_2", step = 0.5, minval=0, display = display.none, active = showBand_2)
+showBand_3 = input(false, title = "Bands Multiplier #3", group = BANDS_GROUP, inline = "band_3", display = display.none)
+bandMult_3 = input.float(3.0, title = "", group = BANDS_GROUP, inline = "band_3", step = 0.5, minval=0, display = display.none, active = showBand_3)
+
+cumVolume = ta.cum(volume)
+if barstate.islast and cumVolume == 0
+    runtime.error("No volume is provided by the data vendor.")
+
+isNewPeriod = switch anchor
+	"Earnings" => 
+		new_earnings_actual = request.earnings(syminfo.tickerid, earnings.actual, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol=true)
+		new_earnings_standardized = request.earnings(syminfo.tickerid, earnings.standardized, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol=true)
+		not na(new_earnings_actual) or not na(new_earnings_standardized)
+	"Dividends" => 
+		new_dividends = request.dividends(syminfo.tickerid, dividends.gross, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol=true)
+		not na(new_dividends)
+	"Splits"    => 
+		new_split = request.splits(syminfo.tickerid, splits.denominator, barmerge.gaps_on, barmerge.lookahead_on, ignore_invalid_symbol=true)
+		not na(new_split)
+	"Session"   => timeframe.change("D")
+	"Week"      => timeframe.change("W")
+	"Month"     => timeframe.change("M")
+	"Quarter"   => timeframe.change("3M")
+	"Year"      => timeframe.change("12M")
+	"Decade"    => timeframe.change("12M") and year % 10 == 0
+	"Century"   => timeframe.change("12M") and year % 100 == 0
+	=> false
+
+isEsdAnchor = anchor == "Earnings" or anchor == "Dividends" or anchor == "Splits"
+if na(src[1]) and not isEsdAnchor
+	isNewPeriod := true
+
+float vwapValue = na
+float upperBandValue1 = na
+float lowerBandValue1 = na
+float upperBandValue2 = na
+float lowerBandValue2 = na
+float upperBandValue3 = na
+float lowerBandValue3 = na
+
+if not (hideonDWM and timeframe.isdwm)
+    [_vwap, _stdevUpper, _] = ta.vwap(src, isNewPeriod, 1)
+	vwapValue := _vwap
+    stdevAbs = _stdevUpper - _vwap
+	bandBasis = calcModeInput == "Standard Deviation" ? stdevAbs : _vwap * 0.01
+	upperBandValue1 := _vwap + bandBasis * bandMult_1
+	lowerBandValue1 := _vwap - bandBasis * bandMult_1
+	upperBandValue2 := _vwap + bandBasis * bandMult_2
+	lowerBandValue2 := _vwap - bandBasis * bandMult_2
+	upperBandValue3 := _vwap + bandBasis * bandMult_3
+	lowerBandValue3 := _vwap - bandBasis * bandMult_3
+
+plot(vwapValue, title = "VWAP", color = #2962FF, offset = offset)
+
+displayBand1 = showBand_1 ? display.all : display.none
+upperBand_1 = plot(upperBandValue1, title="Upper Band #1", color = color.green, offset = offset, display = displayBand1, editable = showBand_1)
+lowerBand_1 = plot(lowerBandValue1, title="Lower Band #1", color = color.green, offset = offset, display = displayBand1, editable = showBand_1)
+fill(upperBand_1, lowerBand_1,      title="Bands Fill #1", color = color.new(color.green, 95),   display = displayBand1, editable = showBand_1)
+
+displayBand2 = showBand_2 ? display.all : display.none
+upperBand_2 = plot(upperBandValue2, title="Upper Band #2", color = color.olive, offset = offset, display = displayBand2, editable = showBand_2)
+lowerBand_2 = plot(lowerBandValue2, title="Lower Band #2", color = color.olive, offset = offset, display = displayBand2, editable = showBand_2)
+fill(upperBand_2, lowerBand_2,      title="Bands Fill #2", color = color.new(color.olive, 95),   display = displayBand2, editable = showBand_2)
+
+displayBand3 = showBand_3 ? display.all : display.none
+upperBand_3 = plot(upperBandValue3, title="Upper Band #3", color = color.teal, offset = offset, display = displayBand3, editable = showBand_3)
+lowerBand_3 = plot(lowerBandValue3, title="Lower Band #3", color = color.teal, offset = offset, display = displayBand3, editable = showBand_3)
+fill(upperBand_3, lowerBand_3,      title="Bands Fill #3", color = color.new(color.teal, 95),   display = displayBand3, editable = showBand_3)
